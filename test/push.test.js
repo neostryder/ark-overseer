@@ -14,7 +14,7 @@ function setup(overrides = {}) {
   const sent = [];
   const fetchFn = async (url) => (sent.push(url), { ok: true, status: 201 });
   let clock = 1_000_000;
-  const push = createPush({ db, fetchFn, now: () => clock, ...overrides });
+  const push = createPush({ db, fetchFn, now: () => clock, cressetClient: '', ...overrides });
   return { db, push, sent, tick: (ms) => (clock += ms) };
 }
 
@@ -66,6 +66,46 @@ test('a server that keeps crashing sends one alert in the quiet period', async (
   tick(11 * 60 * 1000);
   await push.notifyCrash({ id: 1, name: 'Neo Olympus' }, 'crash loop');
   assert.equal(sent.length, 3);
+});
+
+test('a crash sends the usual browser push and a tier 2 Cresset copy', async () => {
+  const copies = [];
+  const { push, sent, tick } = setup({
+    cressetClient: 'stub',
+    loadCresset: async () => ({
+      loadConfig: () => ({ senders: { 'ark-overseer-crashes': { mode: 'both' } } }),
+      senderConfig: () => ({ url: 'https://cresset.example.test' }),
+      getToken: () => 'stub',
+      sendEvent: async (event, name, { cfg, fallback }) => {
+        copies.push({ event, name, mode: cfg.senders[name].mode, directOk: fallback(), sent: sent.length });
+      },
+    }),
+  });
+  push.subscribe(sub('a'), ['crash']);
+  const delivery = await push.notifyCrash({ id: 1, name: 'Neo' }, 'exit', { detail: () => 'local hook detail' });
+  assert.deepEqual(delivery, { devices: 1, delivered: 1 });
+  assert.equal(sent.length, 1);
+  await new Promise(setImmediate);
+  assert.deepEqual(copies[0], {
+    name: 'ark-overseer-crashes',
+    mode: 'both',
+    directOk: true,
+    sent: 1,
+    event: {
+      title: 'ARK server crash',
+      description: 'It crashed.',
+      class: 'server-crash',
+      category: 'health',
+      severity: 2,
+      fingerprint: 'ark-server-crash:1:1000000',
+    },
+  });
+  tick(11 * 60 * 1000);
+  await push.notifyCrash({ id: 1, name: 'Neo' }, 'exit');
+  await new Promise(setImmediate);
+  assert.equal(sent.length, 2);
+  assert.equal(copies.length, 2);
+  assert.notEqual(copies[0].event.fingerprint, copies[1].event.fingerprint);
 });
 
 test('the crash alert text carries the detail line when there is one', () => {

@@ -1,3 +1,4 @@
+import { compareNotice } from '../cresset.js';
 import { BRANCH_NAME } from './history.js';
 
 // Watches Steam for new dedicated-server builds on every branch, live and test alike, and tells the person
@@ -38,6 +39,8 @@ export function createBuildWatch({
   // Called with the list of new builds after each check that found any.
   onChanges = () => {},
   log = () => {},
+  cressetClient = process.env.CRESSET_CLIENT_PATH,
+  loadCresset,
   intervalMs = INTERVAL_MS,
   setTimer = setTimeout,
   clearTimer = clearTimeout,
@@ -69,6 +72,7 @@ export function createBuildWatch({
         `New ARK dedicated server build ${change.buildId} on ${branchLabel(change.branch)}` +
         (change.previousBuildId ? ` (was ${change.previousBuildId}).` : '.'),
     );
+    let directOk = false;
     try {
       const response = await fetch(url, {
         method: 'POST',
@@ -76,9 +80,28 @@ export function createBuildWatch({
         body: JSON.stringify({ content: lines.join('\n'), flags: SUPPRESS_NOTIFICATIONS }),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      directOk = true;
     } catch (cause) {
       log(MESSAGES.alertFailed.replace('{reason}', cause.message));
     }
+    if (!cressetClient) return;
+    compareNotice({
+      name: 'ark-overseer-builds',
+      client: cressetClient,
+      load: loadCresset,
+      directOk,
+      log,
+      fields: {
+        title: 'ARK dedicated server builds changed',
+        description: lines.join('\n'),
+        class: 'steam-build',
+        severity: 4,
+        fingerprint: `ark-builds:${changes
+          .map(({ branch, buildId }) => `${branch}:${buildId}`)
+          .sort()
+          .join(',')}`,
+      },
+    });
   }
 
   // One look at Steam. The first time a branch is seen it is only recorded, since nothing changed; after that
