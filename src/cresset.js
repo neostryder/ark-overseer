@@ -1,48 +1,49 @@
 import { pathToFileURL } from 'node:url';
-import { Worker, workerData } from 'node:worker_threads';
+import { parentPort, Worker, workerData } from 'node:worker_threads';
 
-async function sendCopy({ name, fields, client, directOk }, load = (path) => import(pathToFileURL(path).href)) {
-  const { loadConfig, senderConfig, getToken, sendEvent } = await load(client);
+async function sendNotice({ name, fields, client }, load = (path) => import(pathToFileURL(path).href)) {
+  const { loadConfig, senderConfig, getToken, buildEvent, httpPost } = await load(client);
   const cfg = loadConfig();
   const entry = cfg.senders?.[name];
-  if (entry?.mode !== 'both' && entry?.mode !== 'cresset') return;
+  // Legacy 'both' uses the same Cresset-first path as 'cresset'.
+  if (entry?.mode !== 'both' && entry?.mode !== 'cresset') return false;
   const sender = senderConfig(cfg, name);
-  if (!sender.url?.trim()) return;
+  if (!sender.url?.trim()) return false;
   let token;
   try {
     token = getToken({ ...sender, secret_timeout_seconds: 2 });
   } catch {
-    return;
+    return false;
   }
-  cfg.senders = {
-    ...cfg.senders,
-    [name]: { ...entry, mode: 'both', remote_config: false, timeout_seconds: 4, defaults: {} },
-  };
-  await sendEvent(fields, name, { cfg, token, fallback: () => directOk });
+  if (!token) return false;
+  // A one-shot post keeps failed alerts out of the kit's retry spool.
+  const event = buildEvent(fields, { ...sender, defaults: {} });
+  const { status } = await httpPost(sender.url, '/v1/events', token, event, 4);
+  return status >= 200 && status < 300;
 }
 
-if (workerData?.arkCressetCopy) await sendCopy(workerData.arkCressetCopy);
+if (workerData?.arkCressetNotice) parentPort.postMessage(await sendNotice(workerData.arkCressetNotice));
 
-export function compareNotice({ name, fields, directOk, log, client, load }) {
-  if (!client) return;
-  const copy = { name, fields, client, directOk };
-  const failed = () => log('Cresset could not process the alert.');
-  if (load) {
-    setImmediate(() => {
-      void sendCopy(copy, load).catch(failed);
-    });
-    return;
-  }
+export async function tryCressetNotice({ name, fields, log, client, load }) {
+  if (!client) return false;
+  const notice = { name, fields, client };
+  let worker;
+  let deadline;
   try {
+    if (load) return await sendNotice(notice, load);
     // The kit can block on disk or a credential command.
-    const worker = new Worker(new URL(import.meta.url), { execArgv: [], workerData: { arkCressetCopy: copy } });
-    const deadline = setTimeout(() => {
-      failed();
-      void worker.terminate();
-    }, 10000);
-    worker.once('error', failed);
-    worker.once('exit', () => clearTimeout(deadline));
+    worker = new Worker(new URL(import.meta.url), { execArgv: [], workerData: { arkCressetNotice: notice } });
+    return await new Promise((resolve, reject) => {
+      worker.once('message', resolve);
+      worker.once('error', reject);
+      worker.once('exit', reject);
+      deadline = setTimeout(reject, 10000);
+    });
   } catch {
-    failed();
+    log('Cresset could not process the alert.');
+    return false;
+  } finally {
+    clearTimeout(deadline);
+    if (worker) void worker.terminate();
   }
 }

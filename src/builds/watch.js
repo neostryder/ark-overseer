@@ -1,4 +1,4 @@
-import { compareNotice } from '../cresset.js';
+import { tryCressetNotice } from '../cresset.js';
 import { BRANCH_NAME } from './history.js';
 
 // Watches Steam for new dedicated-server builds on every branch, live and test alike, and tells the person
@@ -36,7 +36,7 @@ export function createBuildWatch({
   isBusy = () => false,
   now = () => Date.now(),
   fetch = globalThis.fetch,
-  // Called with the list of new builds after each check that found any.
+  // The browser push belongs to the same fallback as the webhook.
   onChanges = () => {},
   log = () => {},
   cressetClient = process.env.CRESSET_CLIENT_PATH,
@@ -65,31 +65,15 @@ export function createBuildWatch({
   }
 
   async function alert(changes) {
-    const url = webhook();
-    if (!url || !changes.length) return;
     const lines = changes.map(
       (change) =>
         `New ARK dedicated server build ${change.buildId} on ${branchLabel(change.branch)}` +
         (change.previousBuildId ? ` (was ${change.previousBuildId}).` : '.'),
     );
-    let directOk = false;
-    try {
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ content: lines.join('\n'), flags: SUPPRESS_NOTIFICATIONS }),
-      });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      directOk = true;
-    } catch (cause) {
-      log(MESSAGES.alertFailed.replace('{reason}', cause.message));
-    }
-    if (!cressetClient) return;
-    compareNotice({
+    const accepted = await tryCressetNotice({
       name: 'ark-overseer-builds',
       client: cressetClient,
       load: loadCresset,
-      directOk,
       log,
       fields: {
         title: 'ARK dedicated server builds changed',
@@ -102,6 +86,22 @@ export function createBuildWatch({
           .join(',')}`,
       },
     });
+    if (accepted) return;
+    const url = webhook();
+    if (url) {
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ content: lines.join('\n'), flags: SUPPRESS_NOTIFICATIONS }),
+          signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      } catch (cause) {
+        log(MESSAGES.alertFailed.replace('{reason}', cause.message));
+      }
+    }
+    onChanges(changes);
   }
 
   // One look at Steam. The first time a branch is seen it is only recorded, since nothing changed; after that
@@ -132,8 +132,7 @@ export function createBuildWatch({
         );
       }
     }
-    await alert(changes);
-    if (changes.length) onChanges(changes);
+    if (changes.length) await alert(changes);
     return { checked: true, changes };
   }
 

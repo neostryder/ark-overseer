@@ -68,29 +68,32 @@ test('a server that keeps crashing sends one alert in the quiet period', async (
   assert.equal(sent.length, 3);
 });
 
-test('a crash sends the usual browser push and a tier 2 Cresset copy', async () => {
-  const copies = [];
+test('Cresset acknowledges a private-text-free crash receipt or falls back to one browser push', async () => {
+  const receipts = [];
+  let status = 200;
+  let asked = 0;
+  const detail = () => (asked++, 'local hook detail');
   const { push, sent, tick } = setup({
     cressetClient: 'stub',
     loadCresset: async () => ({
       loadConfig: () => ({ senders: { 'ark-overseer-crashes': { mode: 'both' } } }),
       senderConfig: () => ({ url: 'https://cresset.example.test' }),
       getToken: () => 'stub',
-      sendEvent: async (event, name, { cfg, fallback }) => {
-        copies.push({ event, name, mode: cfg.senders[name].mode, directOk: fallback(), sent: sent.length });
+      buildEvent: (event) => event,
+      httpPost: async (_url, _path, _token, event) => {
+        receipts.push({ event, sent: sent.length });
+        return { status };
       },
     }),
   });
   push.subscribe(sub('a'), ['crash']);
-  const delivery = await push.notifyCrash({ id: 1, name: 'Neo' }, 'exit', { detail: () => 'local hook detail' });
-  assert.deepEqual(delivery, { devices: 1, delivered: 1 });
-  assert.equal(sent.length, 1);
-  await new Promise(setImmediate);
-  assert.deepEqual(copies[0], {
-    name: 'ark-overseer-crashes',
-    mode: 'both',
-    directOk: true,
-    sent: 1,
+  const server = { id: 1, name: 'Neo' };
+  const delivery = await push.notifyCrash(server, 'exit', { detail });
+  assert.deepEqual(delivery, { devices: 0, delivered: 0 });
+  assert.equal(sent.length, 0);
+  assert.equal(asked, 0);
+  assert.deepEqual(receipts[0], {
+    sent: 0,
     event: {
       title: 'ARK server crash',
       description: 'It crashed.',
@@ -100,12 +103,15 @@ test('a crash sends the usual browser push and a tier 2 Cresset copy', async () 
       fingerprint: 'ark-server-crash:1:1000000',
     },
   });
+  status = 503;
   tick(11 * 60 * 1000);
-  await push.notifyCrash({ id: 1, name: 'Neo' }, 'exit');
-  await new Promise(setImmediate);
-  assert.equal(sent.length, 2);
-  assert.equal(copies.length, 2);
-  assert.notEqual(copies[0].event.fingerprint, copies[1].event.fingerprint);
+  assert.deepEqual(await push.notifyCrash(server, 'exit', { detail }), { devices: 1, delivered: 1 });
+  await push.notifyCrash(server, 'exit', { detail });
+  assert.equal(sent.length, 1);
+  assert.equal(asked, 1);
+  assert.equal(receipts.length, 2);
+  assert.equal(receipts[1].sent, 0);
+  assert.notEqual(receipts[0].event.fingerprint, receipts[1].event.fingerprint);
 });
 
 test('the crash alert text carries the detail line when there is one', () => {
