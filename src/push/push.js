@@ -1,6 +1,6 @@
 import { checkEndpoint, checkKeys, generateVapidKeys, sendPush } from './webpush.js';
 import { choiceText, extendShortLabel, shutdownLabel } from '../idle/settings.js';
-import { compareNotice } from '../cresset.js';
+import { tryCressetNotice } from '../cresset.js';
 
 // What a device can ask to hear about.
 export const EVENTS = ['crash', 'build', 'idle'];
@@ -164,15 +164,12 @@ export function createPush({
     const crashedAt = now();
     if (last !== undefined && crashedAt - last < crashQuietMs) return { devices: 0, delivered: 0 };
     lastCrash.set(server.id, crashedAt);
-    const extra = await Promise.resolve(detail?.()).catch(() => null);
-    const delivery = await notify('crash', crashMessage(server, reason, extra));
-    if (cressetClient) {
-      compareNotice({
+    if (
+      await tryCressetNotice({
         name: 'ark-overseer-crashes',
         client: cressetClient,
         load: loadCresset,
         log,
-        directOk: delivery.devices > 0 && delivery.delivered === delivery.devices,
         fields: {
           title: 'ARK server crash',
           description: crashMessage(server, reason).body,
@@ -181,9 +178,12 @@ export function createPush({
           category: 'health',
           fingerprint: `ark-server-crash:${server.id}:${crashedAt}`,
         },
-      });
+      })
+    ) {
+      return { devices: 0, delivered: 0 };
     }
-    return delivery;
+    const extra = await Promise.resolve(detail?.()).catch(() => null);
+    return notify('crash', crashMessage(server, reason, extra));
   }
 
   // A server that is running with nobody on it. The buttons on the alert answer it without opening the page.

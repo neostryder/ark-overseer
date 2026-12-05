@@ -1,5 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { openDatabase } from '../src/db/index.js';
 import { checkWebhook, createBuildWatch, MESSAGES } from '../src/builds/watch.js';
 import { listInstallBuilds, recordInstallBuild } from '../src/builds/history.js';
@@ -15,6 +17,7 @@ function setup(t, { installed = true, cressetClient = '', loadCresset } = {}) {
     public_test_realm: { buildId: '200', timeUpdated: '2026-10-07T22:00:00.000Z', manifestId: 'm200' },
   };
   const posts = [];
+  const pushes = [];
   const logs = [];
   const watch = createBuildWatch({
     db,
@@ -24,11 +27,12 @@ function setup(t, { installed = true, cressetClient = '', loadCresset } = {}) {
       return { ok: true, status: 204 };
     },
     log: (line) => logs.push(line),
+    onChanges: (changes) => pushes.push(changes),
     cressetClient,
     loadCresset,
     now: () => Date.parse('2026-10-08T00:00:00.000Z'),
   });
-  return { db, watch, posts, logs, set: (next) => (branches = next), get: () => branches };
+  return { db, watch, posts, pushes, logs, set: (next) => (branches = next), get: () => branches };
 }
 
 test('the first look records every branch and reports no change', async (t) => {
@@ -93,73 +97,98 @@ test('a configured webhook receives one silent post per check that found changes
   assert.equal(get().public.buildId, '101');
 });
 
-test('a build posts to Discord before a hanging kit load', async (t) => {
-  let started = false;
-  const { watch, posts, set, get } = setup(t, {
-    cressetClient: 'stub',
-    loadCresset: async () => {
-      started = true;
-      await new Promise(() => {});
-    },
-  });
+test('a hanging Cresset post times out and sends the build fallback once', { timeout: 15000 }, async (t) => {
+  const dir = await mkdtemp(join(import.meta.dirname, '..', '.cresset-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const client = join(dir, 'stub.mjs');
+  await writeFile(
+    client,
+    `import { appendFileSync } from 'node:fs';
+export const loadConfig = () => ({ senders: { 'ark-overseer-builds': { mode: 'cresset' } } });
+export const senderConfig = () => ({ url: 'https://cresset.example.test' });
+export const getToken = () => 'stub';
+export const buildEvent = (event) => event;
+export const httpPost = () => {
+  appendFileSync(new URL('attempts', import.meta.url), 'post\\n');
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+  appendFileSync(new URL('attempts', import.meta.url), 'late\\n');
+  return { status: 202 };
+};`,
+  );
+  const { watch, posts, pushes, set, get, logs } = setup(t, { cressetClient: client });
   watch.setWebhook(HOOK);
   await watch.check();
   set({ ...get(), public: { ...get().public, buildId: '101' } });
-  let checked = false;
-  const result = watch.check().then(() => {
-    checked = true;
-  });
-  await new Promise(setImmediate);
-  assert.equal(checked, true);
-  await result;
+  await watch.check();
+  await watch.check();
   assert.equal(posts.length, 1);
-  assert.equal(started, false);
-  await new Promise(setImmediate);
-  assert.equal(started, true);
+  assert.equal(pushes.length, 1);
+  assert.equal(await readFile(join(dir, 'attempts'), 'utf8'), 'post\n');
+  assert.deepEqual(logs, ['Cresset could not process the alert.']);
 });
 
-test('the kit receives a tier 4 receipt only with explicit mode, URL, and token', async (t) => {
+test('build acknowledgments suppress both direct paths and a failed post is never retried', async (t) => {
   const seen = [];
-  let mode = 'cresset';
-  let url = 'https://cresset.example.test';
-  let hasToken = true;
-  const { watch, posts, set, get, logs } = setup(t, {
+  const endpoint = 'https://cresset.example.test';
+  let settings;
+  const { watch, posts, pushes, set, get, logs } = setup(t, {
     cressetClient: 'stub',
     loadCresset: async () => ({
-      loadConfig: () => ({ default_mode: 'both', senders: { 'ark-overseer-builds': { mode } } }),
-      senderConfig: () => ({ url }),
-      getToken: () => {
-        if (!hasToken) throw new Error('no credential');
+      loadConfig: () => ({
+        default_mode: 'both',
+        senders: settings.mode ? { 'ark-overseer-builds': { mode: settings.mode } } : {},
+      }),
+      senderConfig: (_, name) => ({ name, url: settings.url ?? endpoint, defaults: { body: 'private' } }),
+      getToken: ({ secret_timeout_seconds }) => {
+        assert.equal(secret_timeout_seconds, 2);
+        if (settings.noToken) throw new Error('no credential');
         return 'stub';
       },
-      sendEvent: async (event, name, { cfg, fallback }) => {
-        seen.push({ event, name, settings: cfg.senders[name], directOk: fallback(), posts: posts.length });
-        throw new Error('compare log unavailable');
+      buildEvent: (event, sender) => ({ ...event, sender }),
+      httpPost: async (url, path, token, event, timeout) => {
+        seen.push({ event, url, path, token, timeout, posts: posts.length, pushes: pushes.length });
+        if (settings.failed) throw new Error('unavailable');
+        return { status: 202 };
       },
     }),
   });
-  watch.setWebhook(HOOK);
   await watch.check();
-  for (const [i, settings] of [
-    { mode: 'cresset', url, hasToken: true },
-    { mode: 'direct', url, hasToken: true },
-    { mode: undefined, url, hasToken: true },
-    { mode: 'both', url: '', hasToken: true },
-    { mode: 'both', url, hasToken: false },
+  for (const [i, next] of [
+    { mode: 'cresset', attempts: 1, fallback: 0 },
+    { mode: 'both', attempts: 2, fallback: 0 },
+    { mode: 'cresset', failed: true, attempts: 3, fallback: 1 },
+    { mode: 'direct', attempts: 3, fallback: 2 },
+    { attempts: 3, fallback: 3 },
+    { mode: 'both', url: '', attempts: 3, fallback: 4 },
+    { mode: 'both', noToken: true, attempts: 3, fallback: 5 },
+    { mode: 'cresset', attempts: 4, fallback: 5 },
   ].entries()) {
-    ({ mode, url, hasToken } = settings);
+    settings = next;
+    if (i === 1) watch.setWebhook(HOOK);
     set({ ...get(), public: { ...get().public, buildId: String(101 + i) } });
     await watch.check();
-    await new Promise(setImmediate);
-    assert.equal(seen.length, 1);
-    assert.equal(posts.length, i + 1);
+    assert.equal(seen.length, next.attempts);
+    assert.equal(posts.length, next.fallback);
+    assert.equal(pushes.length, next.fallback);
   }
-  assert.deepEqual(seen[0].settings, { mode: 'both', remote_config: false, timeout_seconds: 4, defaults: {} });
-  assert.equal(seen[0].name, 'ark-overseer-builds');
-  assert.equal(seen[0].event.severity, 4);
-  assert.match(seen[0].event.fingerprint, /public:101/);
-  assert.equal(seen[0].directOk, true);
-  assert.equal(seen[0].posts, 1);
+  assert.deepEqual(seen[0], {
+    url: endpoint,
+    path: '/v1/events',
+    token: 'stub',
+    timeout: 4,
+    posts: 0,
+    pushes: 0,
+    event: {
+      title: 'ARK dedicated server builds changed',
+      description: 'New ARK dedicated server build 101 on the live game (was 100).',
+      class: 'steam-build',
+      severity: 4,
+      fingerprint: 'ark-builds:public:101',
+      sender: { name: 'ark-overseer-builds', url: endpoint, defaults: {} },
+    },
+  });
+  assert.equal(seen[2].posts, 0);
+  assert.equal(seen[2].pushes, 0);
   assert.deepEqual(logs, ['Cresset could not process the alert.']);
 });
 
