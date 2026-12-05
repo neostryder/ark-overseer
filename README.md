@@ -226,6 +226,8 @@ If you publish ARK Overseer on a domain protected by Cloudflare Access, enter yo
 
 You need Node.js 26 or later, PowerShell 7 and Git. Run `pnpm install`, then `pnpm start`, and open http://localhost:3310 on the same computer. The database, backups and SteamCMD live in the `data` folder next to the code. Set `OVERSEER_DATA` to keep them somewhere else, or `OVERSEER_PORT` to use another port.
 
+To compare Steam build notices and server crash alerts with Cresset, set `CRESSET_CLIENT_PATH` to the absolute path of the installed Node client kit. Set `both` or `cresset` for `ark-overseer-builds` or `ark-overseer-crashes` in the kit config, and provide a Cresset URL and a usable credential. The build webhook and crash browser push run first. The kit logs the comparison in the background. Crash copies exclude crash hook output and server names.
+
 Run the tests with `pnpm test`, check formatting with `pnpm run format:check`, and check the settings catalog with `pnpm run check`. `node tools/build-release.js` builds the release zip, and `tools\service.ps1 install` installs a checkout as the service.
 
 ## Contributing

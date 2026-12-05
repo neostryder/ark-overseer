@@ -1,5 +1,6 @@
 import { checkEndpoint, checkKeys, generateVapidKeys, sendPush } from './webpush.js';
 import { choiceText, extendShortLabel, shutdownLabel } from '../idle/settings.js';
+import { compareNotice } from '../cresset.js';
 
 // What a device can ask to hear about.
 export const EVENTS = ['crash', 'build', 'idle'];
@@ -59,6 +60,8 @@ export function createPush({
   fetchFn = globalThis.fetch,
   now = () => Date.now(),
   log = () => {},
+  cressetClient = process.env.CRESSET_CLIENT_PATH,
+  loadCresset,
   // A server that keeps crashing sends one alert per this many milliseconds, not one per restart.
   crashQuietMs = 10 * 60 * 1000,
 }) {
@@ -158,10 +161,29 @@ export function createPush({
   // `detail` is called only when an alert will go out, and may return one more line for the body.
   async function notifyCrash(server, reason, { detail } = {}) {
     const last = lastCrash.get(server.id);
-    if (last !== undefined && now() - last < crashQuietMs) return { devices: 0, delivered: 0 };
-    lastCrash.set(server.id, now());
+    const crashedAt = now();
+    if (last !== undefined && crashedAt - last < crashQuietMs) return { devices: 0, delivered: 0 };
+    lastCrash.set(server.id, crashedAt);
     const extra = await Promise.resolve(detail?.()).catch(() => null);
-    return notify('crash', crashMessage(server, reason, extra));
+    const delivery = await notify('crash', crashMessage(server, reason, extra));
+    if (cressetClient) {
+      compareNotice({
+        name: 'ark-overseer-crashes',
+        client: cressetClient,
+        load: loadCresset,
+        log,
+        directOk: delivery.devices > 0 && delivery.delivered === delivery.devices,
+        fields: {
+          title: 'ARK server crash',
+          description: crashMessage(server, reason).body,
+          severity: 2,
+          class: 'server-crash',
+          category: 'health',
+          fingerprint: `ark-server-crash:${server.id}:${crashedAt}`,
+        },
+      });
+    }
+    return delivery;
   }
 
   // A server that is running with nobody on it. The buttons on the alert answer it without opening the page.
