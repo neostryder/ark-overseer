@@ -173,8 +173,8 @@ importers:
         specifier: ^14.1.0
         version: 14.1.0
       jose:
-        specifier: ^6.2.19
-        version: 6.2.19
+        specifier: ^6.3.0
+        version: 6.3.0
     devDependencies:
       prettier:
         specifier: ^3.10.2
@@ -509,8 +509,8 @@ packages:
   has-property-descriptors@1.0.2:
     resolution: {integrity: sha512-55JNKuIW+vq4Ke1BjOTjM2YctQIvCT7GFzHwmfZPGo5wnrgkid0YQtnAleFSqumZm4az3n2BS+erby5ipJdgrg==}
 
-  jose@6.2.19:
-    resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
+  jose@6.3.0:
+    resolution: {integrity: sha512-LlJZRLi7aBKfJWPFaikQ28HrxWWDU6a0j6zW0L/N+4rpZ5zdTWuf6QlBwGlsJufZuh/rajqt1Hx4JIZ6LaSqFg==}
 
   long@5.3.2:
     resolution: {integrity: sha512-mNAgZ1GmyNhD7AuqnTG3/VQ26o760+ZYBPKjPvugO8+nLbYfX6TVpJPseBvopbdY+qpZ/lKUnmEc1LeZYS3QAA==}
@@ -927,7 +927,7 @@ snapshots:
     dependencies:
       es-define-property: 1.0.1
 
-  jose@6.2.19: {}
+  jose@6.3.0: {}
 
   long@5.3.2: {}
 
