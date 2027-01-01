@@ -16,7 +16,7 @@
     "format:check": "prettier --check src test tools public"
   },
   "dependencies": {
-    "@huggingface/transformers": "^4.3.2",
+    "@huggingface/transformers": "^4.4.0",
     "@simplewebauthn/server": "^14.2.1",
     "jose": "^6.3.1"
   },
